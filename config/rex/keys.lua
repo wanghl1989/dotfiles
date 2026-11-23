@@ -48,6 +48,14 @@ bind("ctrl+j", "pane.focus.down")
 bind("ctrl+k", "pane.focus.up")
 bind("ctrl+l", "pane.focus.right")
 
+bind("ctrl+w>right", "pane.move.right")
+bind("ctrl+w>up", "pane.move.up")
+bind("ctrl+w>down", "pane.move.down")
+bind("ctrl+w>left", "pane.focus.left")
+
+bind("ctrl+w>shift+t", "pane.move_to_new_tab")
+
+
 bind("ctrl+w>shift+]", "pane.focus_next")
 bind("ctrl+w>shift+[", "pane.focus_previous")
 -- Rex exposes directional moves rather than Kitty's forward/backward order.
@@ -58,7 +66,7 @@ for n = 1, 9 do
   bind("ctrl+w>" .. n, "client.tab.goto", { index = n })
 end
 bind("ctrl+w>0", "client.tab.goto", { index = 10 })
-bind("ctrl+w>z", "client.window.fullscreen.toggle")
+bind("ctrl+w>z", "pane.zoom")
 bind("ctrl+w>f", "pane.float")
 -- Extra: maximize just the pane.
 bind("ctrl+w>shift+z", "pane.zoom")

@@ -2,12 +2,25 @@ vim.pack.add({
 	{ src = "https://github.com/jake-stewart/multicursor.nvim" },
 })
 
+local group = vim.api.nvim_create_augroup("SetupMulticursor", { clear = true })
 vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
-	group = vim.api.nvim_create_augroup("SetupMulticursor", { clear = true }),
+	group = group,
 	once = true,
 	callback = function()
 		local mc = require("multicursor-nvim")
 		mc.setup()
+
+		-- Buffered insert input can arrive before the plugin's SafeState handler.
+		local input_manager = package.loaded["multicursor-nvim.input-manager"]
+		vim.api.nvim_create_autocmd("ModeChanged", {
+			group = group,
+			pattern = { "v:i", "V:i", "\22:i" },
+			callback = function()
+				if input_manager and input_manager._onSafeState and mc.hasCursors() then
+					input_manager:_onSafeState()
+				end
+			end,
+		})
 
 		local set = vim.keymap.set
 

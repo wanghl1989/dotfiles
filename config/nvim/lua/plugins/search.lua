@@ -11,14 +11,20 @@ vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
 		})
 
 		vim.keymap.set({ "n", "x" }, "<leader>sr", function()
-			local grug = require("grug-far")
-			local ext = vim.bo.buftype == "" and vim.fn.expand("%:e")
-			grug.open({
+			local path = vim.api.nvim_buf_get_name(0)
+			if vim.bo.buftype ~= "" or path == "" then
+				vim.notify("No current file to search", vim.log.levels.WARN)
+				return
+			end
+
+			require("grug-far").open({
 				transient = true,
-				prefills = {
-					filesFilter = ext and ext ~= "" and "*." .. ext or nil,
-				},
+				prefills = { paths = vim.fn.escape(path, " ") },
 			})
-		end, { desc = "Search and Replace" })
+		end, { desc = "Search and Replace in Current File" })
+
+		vim.keymap.set({ "n", "x" }, "<leader>sR", function()
+			require("grug-far").open({ transient = true })
+		end, { desc = "Search and Replace in All Files" })
 	end,
 })
