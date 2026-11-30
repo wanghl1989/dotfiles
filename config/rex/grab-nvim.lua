@@ -25,10 +25,14 @@ if ok then
     if accent then colors.accent = accent end
   end
   vim.api.nvim_set_hl(0, "Normal", { fg = colors.foreground, bg = colors.background })
-  vim.api.nvim_set_hl(0, "Visual", { fg = colors["selection-foreground"], bg = colors["selection-background"] })
   vim.api.nvim_set_hl(0, "CursorLine", { bg = colors["selection-background"] })
   vim.api.nvim_set_hl(0, "StatusLine", { fg = colors.background, bg = colors.accent or colors.foreground })
 end
+
+vim.api.nvim_set_hl(0, "Visual", { fg = "#F1F6FA", bg = "#285878" })
+vim.api.nvim_set_hl(0, "RexGrabYank", { fg = "#1C160A", bg = "#D9AB52" })
+local yank_highlight_ms = 200
+
 vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = function()
   -- Delete the private capture once loaded; buffer remains in memory.
   local path = vim.api.nvim_buf_get_name(0)
@@ -46,7 +50,9 @@ vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
     vim.notify("Clipboard copy failed; buffer kept open", vim.log.levels.ERROR)
     return
   end
-  vim.schedule(function() vim.cmd("qa!") end)
+  local highlight = vim.hl or vim.highlight
+  highlight.on_yank({ higroup = "RexGrabYank", timeout = yank_highlight_ms, on_macro = true })
+  vim.defer_fn(function() vim.cmd("qa!") end, yank_highlight_ms)
 end })
 vim.keymap.set("n", "q", "<Cmd>qa!<CR>")
 vim.keymap.set({"n", "x"}, "gh", "^")

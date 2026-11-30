@@ -11,15 +11,16 @@ if [ $# -lt 1 ]; then
 fi
 
 SERVER=$1
+SCP_ARGS=(-r)
+SERVER_DESCRIPTION=$SERVER
 if [ $# -gt 1 ]; then
-  PORT=$2
-else
-  PORT=22
+  SCP_ARGS+=(-P "$2")
+  SERVER_DESCRIPTION+=" on port $2"
 fi
-  
+
 SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 BASE_ROOT=$(dirname "$SCRIPT_PATH")
-echo -e "-> Install config to server ${SERVER} on port ${PORT}"
+echo -e "-> Install config to server ${SERVER_DESCRIPTION}"
 echo -e "$BASE_ROOT"
 
 CONFIG_ITEMS=("pip" "tmux" "uv")
@@ -27,7 +28,7 @@ DEST_DIR="$SERVER/.config"
 for item in "${CONFIG_ITEMS[@]}"; do
   source_path="$BASE_ROOT/config/$item"
   link_path="$DEST_DIR/$item"
-  scp -r -P "${PORT}" "${source_path}" "${link_path}"
+  scp "${SCP_ARGS[@]}" "${source_path}" "${link_path}"
 done
 
 
@@ -36,5 +37,5 @@ DEST_DIR="$SERVER"
 for item in "${CONFIG_ITEMS[@]}"; do
   source_path="$BASE_ROOT/home/$item"
   link_path="$DEST_DIR/$item"
-  scp -r -P $PORT $source_path  $link_path
+  scp "${SCP_ARGS[@]}" "${source_path}" "${link_path}"
 done
