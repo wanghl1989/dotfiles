@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -19,15 +20,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 
 
-MARKER = "# Managed by sshnm v2\n"
+MARKER = "# Managed by wssh v2\n"
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 FIELDS = {"hostname", "user", "port", "identityfile", "identitiesonly"}
-CARRY_OPTIONS = ("proxyjump", "proxycommand", "hostkeyalias", "userknownhostsfile",
-                 "globalknownhostsfile", "stricthostkeychecking")
+CARRY_OPTIONS = ("proxyjump", "proxycommand", "hostkeyalias")
 
 
 class Error(Exception):
@@ -66,6 +67,13 @@ def quote(value):
     return '"' + value + '"'
 
 
+def plain(value):
+    """Write a value without quotes; reject anything that would need them."""
+    if not value or any(c in value for c in '\n\r\0"\\\t ') or value != value.strip():
+        raise Error("配置值包含不支持的空白、引号或反斜杠")
+    return value
+
+
 def tokens(line):
     """Tokenize declarations; only the keyword/value separator accepts '='."""
     line = line.lstrip()
@@ -97,7 +105,7 @@ def atomic_write(path, data):
     """Resolve the link, then replace its target in the same filesystem."""
     regular(path)
     target = path.resolve()
-    fd, name = tempfile.mkstemp(prefix=".sshnm-write-", dir=target.parent)
+    fd, name = tempfile.mkstemp(prefix=".wssh-write-", dir=target.parent)
     try:
         with os.fdopen(fd, "w", newline="") as out:
             os.fchmod(out.fileno(), 0o600)
@@ -181,15 +189,15 @@ class Manager:
     def __init__(self, home=None):
         self.directory = Path(home or os.environ["HOME"]) / ".ssh"
         self.config = self.directory / "config"
-        self.managed = self.directory / "sshnm.conf"
-        self.keys = self.directory / "sshnm-keys"
+        self.managed = self.directory / "wssh.conf"
+        self.keys = self.directory / "wssh-keys"
         self.snapshots = {}
         self.blocks = []
 
     @contextlib.contextmanager
     def lock(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.directory / ".sshnm.lock"
+        lock_path = self.directory / ".wssh.lock"
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -197,7 +205,7 @@ class Manager:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise Error("另一个 sshnm 正在运行，请稍后重试") from exc
+                raise Error("另一个 wssh 正在运行，请稍后重试") from exc
             yield
         finally:
             os.close(fd)
@@ -247,18 +255,18 @@ class Manager:
                 self.blocks.append(Block(path, start, len(lines), names, lines[start:], not conditional))
 
         if self.config.resolve() == self.managed.resolve():
-            raise Error("config 与 sshnm.conf 不能指向同一个文件")
+            raise Error("config 与 wssh.conf 不能指向同一个文件")
         visit(self.config)
         visit(self.managed)
         managed = self.snapshots[self.managed]
         if managed and not managed.startswith(MARKER):
-            raise Error("sshnm.conf 不含托管标记，拒绝覆盖: " + str(self.managed))
-        if self.snapshots[self.config].startswith("# sshnm include v2\n"):
+            raise Error("wssh.conf 不含托管标记，拒绝覆盖: " + str(self.managed))
+        if self.snapshots[self.config].startswith("# wssh include v2\n"):
             if not self.snapshots[self.config].startswith(self.include_prefix()):
-                raise Error("sshnm Include 入口已被修改，请先恢复入口或移除其标记")
+                raise Error("wssh Include 入口已被修改，请先恢复入口或移除其标记")
 
     def include_prefix(self):
-        return ("# sshnm include v2\nInclude " + quote(str(self.managed))
+        return ("# wssh include v2\nInclude " + quote(str(self.managed))
                 + "\nHost *\n")
 
     def find(self, name):
@@ -305,7 +313,7 @@ class Manager:
         # Reset Host after the include so the last managed host cannot scope the
         # original global options. Keep the original file bytes beneath the prefix.
         if contents.get(self.managed) and not contents[self.config].startswith(
-                "# sshnm include v2\n"):
+                "# wssh include v2\n"):
             contents[self.config] = self.include_prefix() + contents[self.config]
         transaction = Transaction()
         # Write the managed file first, then the main file; rollback on failure.
@@ -341,7 +349,7 @@ class Manager:
         private = self.keys / ("key-" + uuid.uuid4().hex)
         try:
             result = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C",
-                          "sshnm:" + private.name, "-f", str(private)])
+                          "wssh:" + private.name, "-f", str(private)])
             if result.returncode:
                 raise Error("生成密钥失败")
         except BaseException:
@@ -353,7 +361,7 @@ class Manager:
     def verify(self, name, key, options, temporary, git=False):
         # Isolate the destination identity, but retain the original config for
         # jump hosts. Disable multiplexing: an existing session proves no key.
-        alias = "sshnm-verify-" + uuid.uuid4().hex
+        alias = "wssh-verify-" + uuid.uuid4().hex
         lines = ["Host " + alias, "    IdentityFile " + quote(str(key)),
                  "    IdentitiesOnly yes", "    IdentityAgent none",
                  "    ControlMaster no", "    ControlPath none",
@@ -384,7 +392,9 @@ class Manager:
         command += ["-T", alias]
         if not git:
             command += ["true"]
-        result = run(command, capture=True, timeout=45)
+        # Stream stderr so a first-time host key prompt stays visible and
+        # answerable; capturing it alone would hang until the timeout.
+        result = run(command, capture=True, timeout=45, stream_errors=True)
         output = result.stdout + result.stderr
         if git and output.strip():
             print(output.strip())
@@ -398,43 +408,77 @@ class Manager:
 
 def run(command, capture=False, timeout=None, stream_errors=False):
     try:
-        if stream_errors:
-            # Keep stdin/stdout attached to the terminal for interactive login,
-            # while retaining stderr for actionable diagnostics. Stream even
-            # prompts without a newline instead of waiting for process exit.
-            process = subprocess.Popen(command, stderr=subprocess.PIPE)
-            chunks = []
-            try:
-                while chunk := os.read(process.stderr.fileno(), 4096):
-                    chunks.append(chunk)
-                    sys.stderr.write(chunk.decode(errors="replace"))
-                    sys.stderr.flush()
-                return subprocess.CompletedProcess(command, process.wait(),
-                                                   stderr=b"".join(chunks).decode(errors="replace"))
-            except BaseException:
-                process.terminate()
-                process.wait()
-                raise
-            finally:
-                process.stderr.close()
-        return subprocess.run(command, text=True, capture_output=capture, timeout=timeout)
+        if not stream_errors:
+            return subprocess.run(command, text=True, capture_output=capture, timeout=timeout)
+        # Keep stdin attached to the terminal for interactive prompts, and mirror
+        # stderr live so a prompt without a trailing newline is never hidden
+        # behind buffering. stdout is captured only when the caller needs it.
+        process = subprocess.Popen(command, stderr=subprocess.PIPE,
+                                   stdout=subprocess.PIPE if capture else None)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        errors = []
+        output = []
+        streams = [process.stderr] + ([process.stdout] if capture else [])
+        try:
+            while streams:
+                remaining = None
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                for stream in select.select(streams, [], [], remaining)[0]:
+                    chunk = os.read(stream.fileno(), 4096)
+                    if not chunk:
+                        streams.remove(stream)
+                        continue
+                    if stream is process.stderr:
+                        errors.append(chunk)
+                        sys.stderr.write(chunk.decode(errors="replace"))
+                        sys.stderr.flush()
+                    else:
+                        output.append(chunk)
+            return subprocess.CompletedProcess(
+                command, process.wait(),
+                stdout=b"".join(output).decode(errors="replace") if capture else None,
+                stderr=b"".join(errors).decode(errors="replace"))
+        except BaseException:
+            process.terminate()
+            process.wait()
+            raise
+        finally:
+            for stream in (process.stderr, process.stdout):
+                if stream is not None:
+                    stream.close()
     except FileNotFoundError as exc:
         raise Error("缺少依赖命令: " + command[0]) from exc
     except subprocess.TimeoutExpired as exc:
         raise Error("命令超时: " + command[0]) from exc
 
 
-def updated_body(name, block, values, kind, route):
-    body = ["Host " + name + "\n", "    # sshnm-kind: " + kind + "\n"]
+UNQUOTED = {"hostname", "port", "user", "identitiesonly"}
+
+
+def updated_body(name, block, values, route, jump=None):
+    body = ["Host " + name + "\n"]
     for key, value in values.items():
-        body.append("    " + key + " " + quote(str(value)) + "\n")
+        render = plain if key.lower() in UNQUOTED else quote
+        body.append("    " + key + " " + render(str(value)) + "\n")
     if block:
         for line in block.lines[1:]:
             parts = tokens(line)
-            if (parts and parts[0].lower() in FIELDS) or line.strip().startswith("# sshnm-kind:"):
+            keyword = parts[0].lower() if parts else ""
+            if keyword in FIELDS or line.strip().startswith(("# wssh-kind:", "# sshnm-kind:")):
+                continue
+            # An explicit --jump replaces any route the block already carried.
+            if jump and keyword in ("proxyjump", "proxycommand"):
                 continue
             body.append(line)
     for option in CARRY_OPTIONS:
+        if jump and option == "proxyjump":
+            body.append("    proxyjump " + jump + "\n")
+            continue
+        if jump and option == "proxycommand":
+            continue
         if option in route and route[option][0] != "none" and not (block and block.values(option)):
             body.append("    " + option + " " + route[option][0] + "\n")
     return "".join(body).rstrip("\n") + "\n"
@@ -453,6 +497,110 @@ def copy_public_key(public):
             except (OSError, subprocess.TimeoutExpired):
                 pass
     print("请手动复制上面的公钥")
+
+
+def jump_spec(manager, args, name):
+    """Resolve --jump into (alias, user, host, port); user is None for an existing alias."""
+    value = args.jump
+    if value.count("@") > 1:
+        raise Error("跳板地址应为 user@host 或已有别名")
+    if "@" not in value:
+        if not ALIAS.fullmatch(value):
+            raise Error("跳板别名格式不正确")
+        if value == name:
+            raise Error("跳板别名不能与目标别名相同")
+        if not any(value in block.names for block in manager.blocks):
+            raise Error("未找到已有跳板别名；新建请使用 --jump user@host: " + value)
+        return value, None, None, None
+    user, host = value.split("@")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", user):
+        raise Error("跳板用户名格式不正确")
+    host = host.removeprefix("[").removesuffix("]")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:%-]*", host):
+        raise Error("跳板主机名或 IP 格式不正确")
+    alias = args.jump_name or "jump-" + re.sub(r"[^A-Za-z0-9_.-]", "-", host)
+    if not ALIAS.fullmatch(alias):
+        raise Error("跳板别名只允许字母、数字、点、下划线、连字符，且必须以字母或数字开头")
+    if alias == name:
+        raise Error("跳板别名不能与目标别名相同")
+    port = None
+    if args.jump_port is not None:
+        if not re.fullmatch(r"[0-9]{1,5}", args.jump_port) or not 1 <= int(args.jump_port) <= 65535:
+            raise Error("跳板端口必须为 1-65535")
+        port = int(args.jump_port)
+    return alias, user, host, port
+
+
+def provision(manager, name, user, host, port, rotate, temporary, jump=None, git=False):
+    """Install and verify a key for one host, then commit its managed block."""
+    block = manager.find(name)
+    options = manager.effective(user + "@" + host, port)
+    # An explicit user always wins; the destination can be an existing SSH alias.
+    options["user"] = [user]
+    if block:
+        for option in CARRY_OPTIONS:
+            if block.values(option):
+                options[option] = [block.raw_value(option)]
+    if jump:
+        # The jump host is committed first, so its alias resolves through the config.
+        options["proxyjump"] = [jump]
+        options.pop("proxycommand", None)
+    private = public = None
+    created = committed = verified = False
+    try:
+        private, public, created = manager.key(block, rotate, temporary)
+        if git:
+            print("公钥内容:\n" + public.read_text())
+            copy_public_key(public)
+            try:
+                input("请在 %s 添加公钥，完成后按 Enter 继续（Ctrl-C 取消）: " % host)
+            except EOFError as exc:
+                raise Error("未收到确认，已取消") from exc
+        else:
+            needs_install = True
+            if not created:
+                try:
+                    manager.verify(name, private, options, temporary)
+                    needs_install = False
+                    verified = True
+                except SSHError as exc:
+                    if not exc.authentication_denied:
+                        raise
+            if needs_install:
+                # ssh-copy-id's normal probe can authenticate with an old
+                # IdentityFile inherited from the bootstrap alias, falsely
+                # concluding that the new key is already installed.
+                destination = user + "@" + host
+                # -i selects the public key to install, not the identity
+                # used to log in. Always install using a password or an
+                # interactive password prompt, without offering public keys.
+                bootstrap = manager.config_args() + [
+                    "-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none",
+                    "-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=yes",
+                    "-o", "PreferredAuthentications=keyboard-interactive,password"]
+                if jump:
+                    # The destination is not in the config yet, so route it explicitly.
+                    bootstrap += ["-o", "ProxyJump=" + jump]
+                result = run(["ssh-copy-id", "-f"] + bootstrap + [
+                              "-i", str(public), "-p", options["port"][0],
+                              "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                              "-o", "ConnectTimeout=10", destination], stream_errors=True)
+                if result.returncode:
+                    raise SSHError("安装公钥失败", result.stderr)
+        if not verified:
+            manager.verify(name, private, options, temporary, git=git)
+        values = {"HostName": options["hostname"][0], "User": user,
+                  "Port": options["port"][0], "IdentityFile": str(private),
+                  "IdentitiesOnly": "yes"}
+        body = updated_body(name, block, values, options, jump)
+        with defer_signals():
+            manager.plan(name, block, body).commit()
+            committed = True
+    finally:
+        if created and not committed:
+            for path in (private, public):
+                if path is not None:
+                    path.unlink(missing_ok=True)
 
 
 def add(manager, args):
@@ -481,72 +629,18 @@ def add(manager, args):
     if port is not None and not 1 <= port <= 65535:
         raise Error("端口必须为 1-65535")
     manager.load()
-    block = manager.find(name)
-    if block and block.path == manager.managed:
-        existing_kind = "git" if any(line.strip() == "# sshnm-kind: git" for line in block.lines) else "add"
-        if existing_kind != args.command:
-            raise Error("别名已被其他类型的配置使用，请选择其他名称")
-    options = manager.effective(user + "@" + host, port)
-    # An explicit user always wins; the destination can be an existing SSH alias.
-    options["user"] = [user]
-    if block:
-        for option in CARRY_OPTIONS:
-            if block.values(option):
-                options[option] = [block.raw_value(option)]
-    private = public = None
-    created = committed = verified = False
-    with tempfile.TemporaryDirectory(prefix="sshnm-") as temporary:
-        try:
-            private, public, created = manager.key(block, args.rotate, temporary)
-            if git:
-                print("公钥内容:\n" + public.read_text())
-                copy_public_key(public)
-                try:
-                    input("请在 %s 添加公钥，完成后按 Enter 继续（Ctrl-C 取消）: " % host)
-                except EOFError as exc:
-                    raise Error("未收到确认，已取消") from exc
-            else:
-                needs_install = True
-                if not created:
-                    try:
-                        manager.verify(name, private, options, temporary)
-                        needs_install = False
-                        verified = True
-                    except SSHError as exc:
-                        if not exc.authentication_denied:
-                            raise
-                if needs_install:
-                    # ssh-copy-id's normal probe can authenticate with an old
-                    # IdentityFile inherited from the bootstrap alias, falsely
-                    # concluding that the new key is already installed.
-                    destination = user + "@" + host
-                    # -i selects the public key to install, not the identity
-                    # used to log in. Always install using a password or an
-                    # interactive password prompt, without offering public keys.
-                    bootstrap = manager.config_args() + [
-                        "-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none",
-                        "-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=yes",
-                        "-o", "PreferredAuthentications=keyboard-interactive,password"]
-                    result = run(["ssh-copy-id", "-f"] + bootstrap + [
-                                  "-i", str(public), "-p", options["port"][0],
-                                  "-o", "ControlMaster=no", "-o", "ControlPath=none",
-                                  "-o", "ConnectTimeout=10", destination], stream_errors=True)
-                    if result.returncode:
-                        raise SSHError("安装公钥失败", result.stderr)
-            if not verified:
-                manager.verify(name, private, options, temporary, git=git)
-            values = {"HostName": options["hostname"][0], "User": user,
-                      "Port": options["port"][0], "IdentityFile": str(private),
-                      "IdentitiesOnly": "yes"}
-            body = updated_body(name, block, values, args.command, options)
-            with defer_signals():
-                manager.plan(name, block, body).commit()
-                committed = True
-        finally:
-            if created and not committed:
-                for path in (private, public):
-                    if path is not None:
-                        path.unlink(missing_ok=True)
+    jump = None
+    if getattr(args, "jump", None):
+        jump, jump_user, jump_host, jump_port = jump_spec(manager, args, name)
+    with tempfile.TemporaryDirectory(prefix="wssh-") as temporary:
+        if jump and jump_user is not None:
+            print("先配置跳板机 " + jump)
+            provision(manager, jump, jump_user, jump_host, jump_port, args.rotate,
+                      temporary)
+            # Reload so the committed jump block is visible to the destination.
+            manager.load()
+        provision(manager, name, user, host, port, args.rotate,
+                  temporary, jump=jump, git=git)
     print("配置成功: ssh " + name)
     if args.rotate:
         print("旧私钥及服务器上的旧公钥均已保留；确认其他引用后可手动清理。")
@@ -598,6 +692,9 @@ def main(argv=None):
     command.add_argument("name")
     command.add_argument("port", nargs="?")
     command.add_argument("--rotate", action="store_true", help="生成新密钥，验证后切换，保留旧密钥")
+    command.add_argument("--jump", help="跳板机：已有别名，或 user@host 新建")
+    command.add_argument("--jump-name", help="新建跳板机时使用的别名，默认 jump-<host>")
+    command.add_argument("--jump-port", help="新建跳板机的端口")
     command.set_defaults(handler=add)
     command = commands.add_parser("git", help="配置 Git SSH；默认别名 git-<address>")
     command.add_argument("address")
