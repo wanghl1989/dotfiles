@@ -198,6 +198,7 @@ esc = 'mode main'
 [mode.service.binding]
 esc = ['reload-config', 'mode main']
 r = ['flatten-workspace-tree', 'mode main'] # reset layout
+shift-r = ['mode main', 'exec-and-forget PATH=/opt/homebrew/bin:/usr/local/bin:$PATH ~/.config/aerospace/restart']
 f = [
   'layout floating tiling',
   'mode main',

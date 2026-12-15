@@ -1,0 +1,82 @@
+#!/usr/bin/python3
+"""Restart AeroSpace and restore window assignments, workspace and focus."""
+import fcntl
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def aero(*args):
+    return subprocess.check_output(["aerospace", *args], text=True, timeout=10).strip()
+
+
+def windows():
+    rows = json.loads(aero("list-windows", "--all", "--json", "--format",
+                           "%{window-id} %{app-pid} %{workspace}"))
+    return {(r["window-id"], r["app-pid"]): r["workspace"] for r in rows}
+
+
+def restore(snapshot):
+    saved = {(wid, pid): ws for wid, pid, ws in snapshot["windows"]}
+    # The CLI can respond before all applications have been discovered.
+    deadline = time.monotonic() + 12
+    while True:
+        try:
+            current = windows()
+        except subprocess.CalledProcessError:
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            if saved.keys() <= current.keys() or time.monotonic() >= deadline:
+                break
+        time.sleep(0.25)
+
+    for key, ws in saved.items():
+        if key in current and current[key] != ws:
+            try:
+                aero("move-node-to-workspace", "--window-id", str(key[0]), "--", ws)
+            except subprocess.CalledProcessError:
+                continue  # Verify every assignment below, even if a window closed.
+
+    aero("workspace", snapshot["workspace"])
+    actual = windows()
+    focus = snapshot["focus"]
+    if any(str(k[0]) == focus and actual.get(k) == snapshot["workspace"] for k in saved):
+        aero("focus", "--window-id", focus)
+    missing = [wid for (wid, pid), ws in saved.items() if actual.get((wid, pid)) != ws]
+    if missing:
+        sys.exit(f"Unrestored window IDs: {missing}. Retry with {sys.argv[0]} --restore")
+    print(f"Verified {len(saved)} windows. Workspace {snapshot['workspace']}.")
+
+
+def main():
+    cache = Path.home() / "Library/Caches/aerospace-restart"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = cache / "last.json"
+    with (cache / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if sys.argv[1:] == ["--restore"]:
+            return restore(json.loads(path.read_text()))
+        if sys.argv[1:]:
+            sys.exit(f"Usage: {sys.argv[0]} [--restore]")
+
+        aero("reload-config", "--dry-run")
+        saved = windows()
+        ws = aero("list-workspaces", "--focused")
+        focus = aero("list-windows", "--focused", "--format", "%{window-id}") if ws in saved.values() else ""
+        snapshot = dict(workspace=ws, focus=focus,
+                        windows=[[wid, pid, w] for (wid, pid), w in saved.items()])
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(snapshot))
+        temp.replace(path)
+        subprocess.run(["osascript", "-e", 'tell application "AeroSpace" to quit'], check=True)
+        time.sleep(1)
+        subprocess.run(["open", "-a", "AeroSpace"], check=True)
+        time.sleep(1)
+        restore(snapshot)
+
+
+if __name__ == "__main__":
+    main()
