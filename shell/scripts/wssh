@@ -7,10 +7,8 @@ Requires Python 3.9+, OpenSSH, and (for add) ssh-copy-id. No pip dependencies.
 import argparse
 import contextlib
 import fcntl
-import glob
 import os
 from pathlib import Path
-import pwd
 import re
 import select
 import shlex
@@ -118,38 +116,6 @@ def atomic_write(path, data):
             os.unlink(name)
 
 
-class Transaction:
-    def __init__(self):
-        self.changes = []
-
-    def add(self, path, old, new):
-        if old != new:
-            self.changes.append((path, path.exists(), old, new, path.resolve()))
-
-    def commit(self):
-        # Detect edits by programs which do not participate in our flock.
-        for path, existed, old, _, target in self.changes:
-            if path.resolve() != target or path.exists() != existed or read(path) != old:
-                raise Error("配置已被其他程序修改，请重试: " + str(path))
-        completed = []
-        try:
-            for path, existed, old, new, target in self.changes:
-                # Block termination only during replacement and bookkeeping.
-                with defer_signals():
-                    atomic_write(path, new)
-                    completed.append((target, existed, old))
-        except BaseException:
-            for target, existed, old in reversed(completed):
-                try:
-                    if existed:
-                        atomic_write(target, old)
-                    else:
-                        target.unlink()
-                except (OSError, Error) as exc:
-                    print("回滚失败，请检查 %s: %s" % (target, exc), file=sys.stderr)
-            raise
-
-
 @contextlib.contextmanager
 def defer_signals():
     signals = {signal.SIGINT, signal.SIGHUP, signal.SIGTERM}
@@ -162,12 +128,10 @@ def defer_signals():
 
 @dataclass
 class Block:
-    path: Path
     start: int
     end: int
     names: list
     lines: list
-    editable: bool = True
 
     def values(self, key):
         return [parts[1:] for line in self.lines[1:]
@@ -188,16 +152,21 @@ class Block:
 class Manager:
     def __init__(self, home=None):
         self.directory = Path(home or os.environ["HOME"]) / ".ssh"
-        self.config = self.directory / "config"
         self.managed = self.directory / "wssh.conf"
-        self.keys = self.directory / "wssh-keys"
-        self.snapshots = {}
+        self.keys = self.directory / "wssh-key"
+        legacy = self.directory / "wssh-keys"
+        if not self.keys.exists() and legacy.is_dir():
+            self.keys = legacy
+        self.snapshot = ""
         self.blocks = []
 
     @contextlib.contextmanager
     def lock(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.directory / ".wssh.lock"
+        self.keys.mkdir(mode=0o700, exist_ok=True)
+        if self.keys.is_symlink() or self.managed.is_symlink():
+            raise Error("wssh 密钥目录和配置不能是软链接")
+        lock_path = self.keys / ".wssh.lock"
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -211,63 +180,27 @@ class Manager:
             os.close(fd)
 
     def load(self):
-        self.snapshots = {}
+        self.snapshot = read(self.managed)
+        if self.snapshot and not self.snapshot.startswith(MARKER):
+            raise Error("wssh.conf 不含托管标记，拒绝操作")
         self.blocks = []
-        visited = set()
-
-        def visit(path, depth=0, conditional=False):
-            if depth > 16:
-                raise Error("Include 嵌套过深")
-            resolved = path.resolve()
-            if resolved == self.managed.resolve():
-                path = self.managed
-            if resolved in visited:
-                return
-            visited.add(resolved)
-            data = read(path)
-            self.snapshots[path] = data
-            lines = data.splitlines(keepends=True)
-            current = None
-            conditional_include = conditional
-            for index, line in enumerate(lines):
-                parts = tokens(line)
-                if not parts:
-                    continue
-                keyword = parts[0].lower()
-                if keyword in ("host", "match"):
-                    if current is not None:
-                        start, names = current
-                        self.blocks.append(Block(path, start, index, names, lines[start:index], not conditional))
-                    current = (index, parts[1:]) if keyword == "host" else None
-                    conditional_include = conditional or not (keyword == "host" and parts[1:] == ["*"])
-                if keyword == "include":
-                    for pattern in parts[1:]:
-                        pattern = pattern.replace("%d", str(self.directory.parent))
-                        pattern = os.path.expandvars(os.path.expanduser(pattern))
-                        if "%" in pattern or "$" in pattern:
-                            raise Error("Include 含无法静态解析的 token，请手动处理: " + pattern)
-                        if not os.path.isabs(pattern):
-                            pattern = str(self.directory / pattern)
-                        for name in sorted(glob.glob(pattern)):
-                            visit(Path(name), depth + 1, conditional_include)
-            if current is not None:
-                start, names = current
-                self.blocks.append(Block(path, start, len(lines), names, lines[start:], not conditional))
-
-        if self.config.resolve() == self.managed.resolve():
-            raise Error("config 与 wssh.conf 不能指向同一个文件")
-        visit(self.config)
-        visit(self.managed)
-        managed = self.snapshots[self.managed]
-        if managed and not managed.startswith(MARKER):
-            raise Error("wssh.conf 不含托管标记，拒绝覆盖: " + str(self.managed))
-        if self.snapshots[self.config].startswith("# wssh include v2\n"):
-            if not self.snapshots[self.config].startswith(self.include_prefix()):
-                raise Error("wssh Include 入口已被修改，请先恢复入口或移除其标记")
-
-    def include_prefix(self):
-        return ("# wssh include v2\nInclude " + quote(str(self.managed))
-                + "\nHost *\n")
+        lines = self.snapshot.splitlines(keepends=True)
+        current = None
+        for index, line in enumerate(lines):
+            parts = tokens(line)
+            if not parts:
+                continue
+            keyword = parts[0].lower()
+            if keyword == "include":
+                raise Error("wssh.conf 不支持 Include，请将外部配置放在 ~/.ssh/config")
+            if keyword in ("host", "match"):
+                if current is not None:
+                    start, names = current
+                    self.blocks.append(Block(start, index, names, lines[start:index]))
+                current = (index, parts[1:]) if keyword == "host" else None
+        if current is not None:
+            start, names = current
+            self.blocks.append(Block(start, len(lines), names, lines[start:]))
 
     def find(self, name):
         found = [block for block in self.blocks if name in block.names]
@@ -275,8 +208,6 @@ class Manager:
             raise Error("存在重复 Host，拒绝自动更新: " + name)
         if found and found[0].names != [name]:
             raise Error("别名属于多名称 Host 块，请先拆分: " + name)
-        if found and (not found[0].editable or found[0].values("include")):
-            raise Error("Host 涉及条件 Include，无法安全迁移或删除，请先手动拆分: " + name)
         return found[0] if found else None
 
     def effective(self, target, port=None):
@@ -294,33 +225,19 @@ class Manager:
         return values
 
     def config_args(self):
-        # OpenSSH resolves ~ via passwd, independently of HOME. Its default
-        # invocation also reads /etc/ssh/ssh_config; explicit -F skips that file.
-        default = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh" / "config"
-        if self.config == default:
-            return []
-        return ["-F", str(self.config) if self.config.exists() else "/dev/null"]
+        return ["-F", str(self.managed) if self.managed.exists() else "/dev/null"]
 
-    def plan(self, name, block, body):
-        """Migrate one exact block, preserving everything outside its boundaries."""
-        contents = dict(self.snapshots)
+    def save(self, block, body):
+        contents = self.snapshot
         if block:
-            lines = contents[block.path].splitlines(keepends=True)
-            contents[block.path] = "".join(lines[:block.start] + lines[block.end:])
+            lines = contents.splitlines(keepends=True)
+            contents = "".join(lines[:block.start] + lines[block.end:])
         if body is not None:
-            contents[self.managed] = (contents[self.managed] or MARKER).rstrip("\n") + "\n\n" + body
-        # A dedicated include at the very beginning takes precedence over defaults.
-        # Reset Host after the include so the last managed host cannot scope the
-        # original global options. Keep the original file bytes beneath the prefix.
-        if contents.get(self.managed) and not contents[self.config].startswith(
-                "# wssh include v2\n"):
-            contents[self.config] = self.include_prefix() + contents[self.config]
-        transaction = Transaction()
-        # Write the managed file first, then the main file; rollback on failure.
-        paths = [self.managed] + [p for p in contents if p != self.managed]
-        for path in paths:
-            transaction.add(path, self.snapshots[path], contents[path])
-        return transaction
+            contents = (contents or MARKER).rstrip("\n") + "\n\n" + body
+        if self.managed.is_symlink() or read(self.managed) != self.snapshot:
+            raise Error("wssh.conf 已变化，请重试")
+        if contents != self.snapshot:
+            atomic_write(self.managed, contents)
 
     def key(self, block, rotate, temporary):
         identities = block.values("identityfile") if block else []
@@ -331,10 +248,14 @@ class Manager:
             if "%" in value or "$" in value or not os.path.isabs(value):
                 raise Error("现有 IdentityFile 路径无法安全复用；请使用 --rotate")
             private = Path(value)
+            if private.resolve().parent != self.keys.resolve() or private.is_symlink():
+                raise Error("仅可复用 wssh 目录内的私钥，请使用 --rotate")
             regular(private)
             if not private.is_file():
                 raise Error("现有私钥不存在；请修复路径或使用 --rotate: " + str(private))
             public = Path(str(private) + ".pub")
+            if public.is_symlink():
+                raise Error("托管公钥不能是软链接")
             regular(public)
             if not public.exists():
                 public = Path(temporary) / "reused.pub"
@@ -343,9 +264,6 @@ class Manager:
                     raise Error("无法从现有私钥导出公钥")
                 public.write_text(result.stdout)
             return private, public, False
-        self.keys.mkdir(mode=0o700, exist_ok=True)
-        if self.keys.is_symlink():
-            raise Error("托管密钥目录不能是软链接")
         private = self.keys / ("key-" + uuid.uuid4().hex)
         try:
             result = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C",
@@ -359,7 +277,7 @@ class Manager:
         return private, Path(str(private) + ".pub"), True
 
     def verify(self, name, key, options, temporary, git=False):
-        # Isolate the destination identity, but retain the original config for
+        # Isolate the destination identity, but retain managed aliases for
         # jump hosts. Disable multiplexing: an existing session proves no key.
         alias = "wssh-verify-" + uuid.uuid4().hex
         lines = ["Host " + alias, "    IdentityFile " + quote(str(key)),
@@ -380,10 +298,8 @@ class Manager:
                 if any(c in value for c in "\n\r\0"):
                     raise Error("无效 SSH 配置值")
                 lines.append("    " + option + " " + value)
-        if self.config.exists():
-            lines += ["Host * !" + alias, "    Include " + quote(str(self.config))]
-        if not self.config_args():
-            lines += ["Host * !" + alias, "    Include /etc/ssh/ssh_config"]
+        if self.managed.exists():
+            lines += ["Host * !" + alias, "    Include " + quote(str(self.managed))]
         config = Path(temporary) / "verify.conf"
         config.write_text("\n".join(lines) + "\n")
         command = ["ssh", "-F", str(config), "-o", "ConnectTimeout=10"]
@@ -594,7 +510,7 @@ def provision(manager, name, user, host, port, rotate, temporary, jump=None, git
                   "IdentitiesOnly": "yes"}
         body = updated_body(name, block, values, options, jump)
         with defer_signals():
-            manager.plan(name, block, body).commit()
+            manager.save(block, body)
             committed = True
     finally:
         if created and not committed:
@@ -641,11 +557,11 @@ def add(manager, args):
             manager.load()
         provision(manager, name, user, host, port, args.rotate,
                   temporary, jump=jump, git=git)
-    print("配置成功: ssh " + name)
+    print("配置成功: ssh -F ~/.ssh/wssh.conf " + name)
     if args.rotate:
-        print("旧私钥及服务器上的旧公钥均已保留；确认其他引用后可手动清理。")
+        print("旧私钥及服务器上的旧公钥均已保留；可用 wssh clear --dry-run 查看本地待清理密钥。")
     if git:
-        print("git clone git@%s:user/repo.git" % name)
+        print('git -c core.sshCommand="ssh -F ~/.ssh/wssh.conf" clone git@%s:user/repo.git' % name)
 
 
 def list_hosts(manager, args):
@@ -654,7 +570,7 @@ def list_hosts(manager, args):
     if not names:
         print("尚未添加任何服务器")
         return
-    print("以下为 SSH 最终生效配置（包含 Include、Host * 和 Match）：")
+    print("以下为 wssh.conf 中的主机配置：")
     rows = [["Name", "Address", "Port", "Key"]]
     for name in names:
         values = manager.effective(name)
@@ -680,12 +596,82 @@ def remove(manager, args):
     if answer.lower() != "y":
         print("已取消")
         return
-    manager.plan(args.name, block, None).commit()
+    manager.save(block, None)
     print("已删除配置，密钥文件及远程 authorized_keys 均已保留。")
 
 
+def unused_pairs(manager):
+    if manager.keys.is_symlink():
+        raise Error("托管密钥目录不能是软链接")
+    if not manager.keys.exists():
+        return {}
+
+    manager.load()
+    data = manager.snapshot
+    if not data.startswith(MARKER):
+        raise Error("wssh.conf 缺失或不含托管标记，拒绝清理")
+    referenced = set()
+    for line in data.splitlines():
+        parts = tokens(line)
+        if not parts or parts[0].lower() not in ("identityfile", "certificatefile"):
+            continue
+        if len(parts) != 2:
+            raise Error("无法安全解析密钥引用: " + line)
+        value = parts[1].replace("%d", str(manager.directory.parent))
+        value = os.path.expandvars(os.path.expanduser(value))
+        if "%" in value or "$" in value:
+            raise Error("无法确定动态密钥路径，已停止清理: " + value)
+        referenced.add(Path(value).resolve())
+
+    pairs = {}
+    for private in sorted(manager.keys.iterdir()):
+        if not re.fullmatch(r"key-[0-9a-f]{32}", private.name):
+            continue
+        public = private.with_suffix(".pub")
+        pair = (private, public)
+        if any(p.is_symlink() or not p.is_file() or p.resolve() in referenced for p in pair):
+            continue
+        info = tuple(p.stat() for p in pair)
+        if any(st.st_nlink != 1 for st in info):
+            continue
+        fields = public.read_bytes().split()
+        if len(fields) < 2:
+            continue
+        result = run(["ssh-keygen", "-y", "-P", "", "-f", str(private)], capture=True)
+        if result.returncode == 0 and result.stdout.encode().split()[:2] == fields[:2]:
+            pairs[pair] = tuple((st.st_dev, st.st_ino, st.st_ctime_ns) for st in info)
+    return pairs
+
+
+def clear(manager, args):
+    pairs = unused_pairs(manager)
+    if not pairs:
+        print("没有可清理的托管密钥对。")
+        return
+    print("以下 %d 对密钥未被wssh.conf引用（包括对应的 .pub）：" % len(pairs))
+    for private, public in pairs:
+        print("  %s\n  %s" % (private, public))
+    print("仅检查 wssh.conf，请确认其他配置或程序未使用这些密钥。远程公钥将保留。")
+    if args.dry_run:
+        return
+    try:
+        answer = input("永久删除以上本地密钥对？[y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.lower() != "y":
+        print("已取消")
+        return
+    if unused_pairs(manager) != pairs:
+        raise Error("待清理密钥已变化，请重试")
+    for private, public in pairs:
+        with defer_signals():
+            public.unlink()
+            private.unlink()
+            print("已删除密钥对: " + str(private))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="SSH config 与密钥管理工具（Python 3.9+）")
+    parser = argparse.ArgumentParser(description="wssh.conf 与托管密钥管理工具（Python 3.9+）")
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("add", help="添加或更新服务器，默认复用已有密钥")
     command.add_argument("server", help="user@host，也可使用已有 SSH 别名作为 host")
@@ -702,11 +688,14 @@ def main(argv=None):
     command.add_argument("--name", help="指定别名，支持同一服务配置多个账户")
     command.add_argument("--rotate", action="store_true")
     command.set_defaults(handler=add)
-    command = commands.add_parser("list", help="列出 SSH 最终生效配置")
+    command = commands.add_parser("list", help="列出 wssh.conf 中的主机")
     command.set_defaults(handler=list_hosts)
     command = commands.add_parser("remove", help="删除配置，保留密钥")
     command.add_argument("name")
     command.set_defaults(handler=remove)
+    command = commands.add_parser("clear", help="清理 wssh.conf 未引用的本地托管密钥对")
+    command.add_argument("--dry-run", action="store_true", help="仅预览，不删除")
+    command.set_defaults(handler=clear)
     if argv is None:
         argv = sys.argv[1:]
     if argv == ["help"]:
@@ -720,7 +709,7 @@ def main(argv=None):
         print("错误: " + str(exc), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\n操作已取消，原私钥已保留。", file=sys.stderr)
+        print("\n清理已中断。" if args.command == "clear" else "\n操作已取消，原私钥已保留。", file=sys.stderr)
         return 130
     return 0
 
