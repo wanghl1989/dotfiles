@@ -43,11 +43,7 @@ bind("ctrl+w>j", "pane.focus.down")
 bind("ctrl+w>k", "pane.focus.up")
 bind("ctrl+w>l", "pane.focus.right")
 
-bind("ctrl+h", "pane.focus.left")
-bind("ctrl+j", "pane.focus.down")
-bind("ctrl+k", "pane.focus.up")
-bind("ctrl+l", "pane.focus.right")
-
+-- init.lua delegates Ctrl+h/j/k/l to rex-navigator when available.
 bind("ctrl+w>right", "pane.move.right")
 bind("ctrl+w>up", "pane.move.up")
 bind("ctrl+w>down", "pane.move.down")
