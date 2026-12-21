@@ -293,3 +293,15 @@ run = ['layout floating']
 [[on-window-detected]]
 if = 'test %{app-bundle-id} = eu.exelban.Stats'
 run = ['layout floating']
+
+[[on-window-detected]]
+if = 'test %{app-bundle-id} = io.github.anefzaoui.misterdownloadmanager'
+run = ['layout floating']
+
+[[on-window-detected]]
+if = 'test %{app-bundle-id} = com.rustyfiles.mac'
+run = ['layout floating']
+
+[[on-window-detected]]
+if = 'test %{app-bundle-id} = com.alienator88.Pearcleaner'
+run = ['layout floating']
