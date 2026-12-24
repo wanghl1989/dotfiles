@@ -69,7 +69,7 @@ done
 
 # macos中的设置
 if [ "$os_kernel" = "Darwin" ]; then
-  MACOS_ITEMS=("aerospace")
+  MACOS_ITEMS=("aerospace" "defi")
 
   for item in "${MACOS_ITEMS[@]}"; do
     source_path="$BASE_ROOT/config/$item"

@@ -1,0 +1,171 @@
+# https://github.com/qeude/Defi/blob/main/CONFIGURATION.md
+# Keep Defi shortcuts on Ctrl+Alt, overriding conflicts below.
+mod = "ctrl+alt"
+disabled_keys = ["mod-7", "mod-8", "mod-9", "mod-cmd-7", "mod-cmd-8", "mod-cmd-9"]
+
+[layout]
+gaps = 15
+default_column_width = 1.0
+
+# Ctrl+Alt + two-finger swipe, without snapping to a column.
+[input]
+scroll_gestures = true
+scroll_gesture_modifier = "mod"
+scroll_gesture_snap = false
+
+[animation]
+enabled = true
+stiffness = 1200
+damping_ratio = 0.95
+
+# Solarized Osaka, matching themes/kitty/themes/solarized_osaka.conf (#AARRGGBB).
+[decorations.borders]
+enabled = true
+color = "#FF29A298"
+floating_color = "#FFB28500"
+inactive_enabled = true
+inactive_color = "#FF063540"
+
+[workspaces]
+# Use names for global shortcuts across displays.
+names = ["1", "2", "3", "4", "5", "6"]
+
+[keys]
+"alt-h" = "focus-column left"
+"alt-j" = "focus-window down"
+"alt-k" = "focus-window up"
+"alt-l" = "focus-column right"
+"alt-cmd-h" = "move-column left"
+"alt-cmd-j" = "move-window down"
+"alt-cmd-k" = "move-window up"
+"alt-cmd-l" = "move-column right"
+"alt-tab" = "focus-window-previous"
+"alt-shift-tab" = "focus-monitor next"
+"alt-f" = "toggle-floating"
+"alt-z" = "maximize-column"
+"alt-q" = "close-window"
+
+# Stacks and tabs replace tree splits and accordion.
+"alt-slash" = "consume-or-expel-window right"
+"alt-comma" = "toggle-column-tabbed-display"
+"alt-shift-h" = "join-window left"
+"alt-shift-l" = "join-window right"
+"alt-minus" = "set-column-width -50"
+"alt-equal" = "set-column-width +50"
+"alt-shift-minus" = "set-window-height -10%"
+"alt-shift-equal" = "set-window-height +10%"
+
+"cmd-shift-h" = "focus-workspace up"
+"cmd-shift-l" = "focus-workspace down"
+"mod-h" = "move-column left"
+"mod-j" = "move-window-to-workspace down"
+"mod-k" = "move-window-to-workspace up"
+"mod-l" = "move-column right"
+"mod-up" = "move-workspace-to-monitor up"
+"mod-down" = "move-workspace-to-monitor down"
+"mod-left" = "move-workspace-to-monitor left"
+"mod-right" = "move-workspace-to-monitor right"
+
+"alt-1" = "workspace 1"
+"alt-2" = "workspace 2"
+"alt-3" = "workspace 3"
+"alt-4" = "workspace 4"
+"alt-5" = "workspace 5"
+"alt-6" = "workspace 6"
+
+"alt-shift-1" = "move-window-to-workspace 1"
+"alt-shift-2" = "move-window-to-workspace 2"
+"alt-shift-3" = "move-window-to-workspace 3"
+"alt-shift-4" = "move-window-to-workspace 4"
+"alt-shift-5" = "move-window-to-workspace 5"
+"alt-shift-6" = "move-window-to-workspace 6"
+
+"mod-1" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 1"
+"mod-2" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 2"
+"mod-3" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 3"
+"mod-4" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 4"
+"mod-5" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 5"
+"mod-6" = "spawn-sh /bin/sh ~/.config/defi/summon.sh 6"
+
+# No app-name or missing bundle ID matcher. Use Alt+F for unidentified OpenCV windows.
+
+[[rules]]
+app_id = "net.kovidgoyal.kitty"
+window = "force-tiled"
+
+[[rules]]
+app_id = "com.tencent.xinWeChat"
+title = "窗口"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.tencent.flue.WeChatAppEx"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.Music"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.finder"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.kapeli.dashdoc"
+window = "force-floating"
+
+[[rules]]
+app_id = "io.github.clash-verge-rev.clash-verge-rev"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.jordanbaird.Ice"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.Notes"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.Preview"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.AppStore"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.apple.calculator"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.mitchellh.ghostty"
+window = "force-floating"
+
+[[rules]]
+app_id = "sh.brew.app"
+window = "force-floating"
+
+[[rules]]
+app_id = "easytier-gui"
+window = "force-floating"
+
+[[rules]]
+app_id = "eu.exelban.Stats"
+window = "force-floating"
+
+[[rules]]
+app_id = "io.github.anefzaoui.misterdownloadmanager"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.rustyfiles.mac"
+window = "force-floating"
+
+[[rules]]
+app_id = "com.alienator88.Pearcleaner"
+window = "force-floating"
+
+[[rules]]
+app_id = "org.python.python"
+window = "force-floating"
