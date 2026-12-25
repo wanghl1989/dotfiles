@@ -1,5 +1,11 @@
 vim.g.tmux_navigator_no_mappings = 1
 
+-- Rex accepts a full block ID as a session selector. Newer terminals
+-- may only export REX_BLOCK, but rex-navigator checks REX_SESSION.
+if (vim.env.REX_SESSION or "") == "" and (vim.env.REX_BLOCK or "") ~= "" then
+	vim.env.REX_SESSION = vim.env.REX_BLOCK
+end
+
 vim.pack.add({
 	{ src = "https://github.com/mikesmithgh/kitty-scrollback.nvim" },
 	{ src = "https://github.com/christoomey/vim-tmux-navigator" },

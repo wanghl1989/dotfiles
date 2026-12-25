@@ -14,7 +14,7 @@ scroll_gesture_modifier = "mod"
 scroll_gesture_snap = false
 
 [animation]
-enabled = true
+enabled = false
 stiffness = 1200
 damping_ratio = 0.95
 
@@ -25,6 +25,7 @@ color = "#FF29A298"
 floating_color = "#FFB28500"
 inactive_enabled = true
 inactive_color = "#FF063540"
+width = 1.0
 
 [workspaces]
 # Use names for global shortcuts across displays.
